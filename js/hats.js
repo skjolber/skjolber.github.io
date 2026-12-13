@@ -378,6 +378,14 @@ export function wearHat(figure, { date = new Date(), search = window.location.se
   if (!hat) return null;
 
   figure.insertAdjacentHTML('beforeend', hatMarkup(hat, date));
+  const layer = figure.querySelector('.hat-layer');
+  // A stylesheet from before the hats (say, a copy cached across a deploy) would lay
+  // the SVG out as a second full-size image under the photo. Go without a hat then.
+  if (getComputedStyle(layer).position !== 'absolute') {
+    layer.remove();
+    figure.querySelector('.hat-label').remove();
+    return null;
+  }
   figure.classList.add('has-hat');
 
   // label on hover; tap toggles it on touch screens
