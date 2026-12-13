@@ -1,0 +1,22 @@
+# Thomas Rørvik Skjølberg
+
+> Home page of Thomas Rørvik Skjølberg, a technologist based in Oslo, and the host of the project pages of his open source libraries, most of them for Java.
+
+## Open source libraries
+
+- [json-log-filter](https://skjolber.github.io/json-log-filter/llms.txt): Java library which masks, redacts or removes sensitive fields in JSON, and limits its size, before it is logged; single-pass, high performance. [Source](https://github.com/skjolber/json-log-filter)
+- [xml-log-filter](https://github.com/skjolber/xml-log-filter): high-performance filtering of XML for logging
+- [3d-bin-container-packing](https://github.com/skjolber/3d-bin-container-packing): 3D bin container packing
+- [sesseltjonna-csv](https://github.com/skjolber/sesseltjonna-csv): high-performance CSV parser
+- [json-log-domain](https://github.com/skjolber/json-log-domain): library supporting JSON logging
+- [mockito-rest-spring](https://github.com/skjolber/mockito-rest-spring): test tool for REST integrations
+- [mockito-soap-cxf](https://github.com/skjolber/mockito-soap-cxf): test tool for SOAP integrations
+- [ndef-tools-for-android](https://github.com/skjolber/ndef-tools-for-android): Android NFC library
+- [desfire-tools-for-android](https://github.com/skjolber/desfire-tools-for-android): encrypted NFC tag communications
+- [external-nfc-api](https://github.com/skjolber/external-nfc-api): NFC for tablets using external ACS NFC readers
+- [java-jwt-benchmark](https://github.com/skjolber/java-jwt-benchmark): benchmarks of popular JWT frameworks
+
+## Optional
+
+- [Home page](https://skjolber.github.io/): skills, projects and experience
+- [GitHub](https://github.com/skjolber): all repositories
