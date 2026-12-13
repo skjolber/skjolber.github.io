@@ -1,60 +1,81 @@
 /*
- * Hero: a live 3D bin packing animation, in the spirit of
+ * A live 3D bin packing animation, in the spirit of
  * https://github.com/skjolber/3d-bin-container-packing
  *
- * Each load: pick a container, pack a random set of boxes, then drop them in
+ * Each load picks a container, packs a random set of boxes, then drops them in
  * one by one in loading order. A wireframe "ghost" shows where the next box
  * goes before it falls. When the container is loaded it empties and repeats.
+ *
+ * Usage:
+ *
+ *   import { createHero } from './js/hero.js';
+ *
+ *   const hero = createHero(document.querySelector('canvas'), {
+ *     onLoad: ({ width, height, depth, total }) => {},
+ *     onProgress: ({ landed, total, volume, fill }) => {},
+ *   });
+ *   hero.repack();   // empty the container and start a new load
+ *   hero.dispose();  // stop, remove listeners and free GPU memory
+ *
+ * The canvas is sized to its container element (by default its parent); give
+ * the container a size with CSS. Throws if WebGL is unavailable.
+ * Needs ./packing.js and ./vendor/three.min.js next to this file.
  */
 import * as THREE from './vendor/three.min.js';
 import { pack } from './packing.js';
 
-const hero = document.getElementById('top');
-const canvas = document.getElementById('hero-canvas');
-const ui = {
-  dims: document.getElementById('hud-dims'),
-  boxes: document.getElementById('hud-boxes'),
-  fill: document.getElementById('hud-fill'),
-  bar: document.getElementById('hud-bar'),
-  repack: document.getElementById('hud-repack'),
-};
+export const DEFAULTS = Object.freeze({
+  /** Element whose size and visibility drive the canvas. Defaults to the canvas' parent. */
+  container: null,
+  /** Container sizes to choose from, in box units: [width, height, depth]. */
+  containers: [[10, 6, 7], [11, 5, 7], [9, 6, 6], [10, 5, 8], [8, 6, 7]],
+  /** Box colours with relative weights. */
+  palette: [['#ece8e1', 3], ['#cfc8bc', 2], ['#9aa4b5', 2], ['#56647d', 2], ['#ff4a3d', 1.6], ['#ffb547', 0.7]],
+  /** How much of the container volume to offer the packer, as a [min, max] fraction. */
+  load: [0.72, 0.92],
+  /** Animation timing in milliseconds. */
+  timing: { stagger: 95, ghost: 160, fall: 430, settle: 200, fade: 260, hold: 3200, clearStagger: 16, clear: 460 },
+  /**
+   * Where the scene sits in the canvas, given its size in CSS pixels.
+   * x / y: shift of the scene centre right / up, as a fraction of the canvas width / height.
+   * width / height: the largest fraction of the view the scene may fill horizontally / vertically.
+   */
+  layout: () => ({ x: 0, y: 0, width: 0.8, height: 0.8 }),
+  /** Tilt the scene towards the mouse pointer. */
+  parallax: true,
+  /** null follows prefers-reduced-motion; true shows a still, fully packed frame; false always animates. */
+  reducedMotion: null,
+  maxPixelRatio: 2,
+  /** Called when a new load starts: { width, height, depth, total, volume }. */
+  onLoad: null,
+  /** Called whenever a box lands: { landed, total, volume, fill }, where fill is 0..1. */
+  onProgress: null,
+});
 
-const CONTAINERS = [[10, 6, 7], [11, 5, 7], [9, 6, 6], [10, 5, 8], [8, 6, 7]];
-const PALETTE = [
-  ['#ece8e1', 3], ['#cfc8bc', 2], ['#9aa4b5', 2], ['#56647d', 2], ['#ff4a3d', 1.6], ['#ffb547', 0.7],
-];
 const GAP = 0.06; // visual gap between neighbouring boxes
-const TIMING = { stagger: 95, ghost: 160, fall: 430, settle: 200, fade: 260, hold: 3200, clearStagger: 16, clear: 460 };
 const VIEW_DIR = new THREE.Vector3(1, 0.78, 1.25).normalize();
-const SCENE_RADIUS = 7.2;
 
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+export function createHero(canvas, options = {}) {
+  const opts = { ...DEFAULTS, ...options, timing: { ...DEFAULTS.timing, ...options.timing } };
+  const T = opts.timing;
+  const host = opts.container ?? canvas.parentElement;
 
-let renderer;
-try {
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
-} catch (err) {
-  hero.classList.add('no-webgl');
-  console.info('WebGL unavailable, hero stays static.', err);
-}
-
-if (renderer) start();
-
-function start() {
-  const mobile = window.matchMedia('(max-width: 899px)').matches;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+  const small = Math.min(window.innerWidth, window.innerHeight) < 600;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.maxPixelRatio));
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(30, 1, 0.5, 200);
+  const sceneRadius = Math.hypot(...[0, 1, 2].map((i) => Math.max(...opts.containers.map((c) => c[i])))) / 2;
 
   scene.add(new THREE.HemisphereLight(0xe4e9ff, 0x1b1f2a, 1.35));
   const sun = new THREE.DirectionalLight(0xffffff, 2.4);
   sun.position.set(10, 16, 5);
   sun.castShadow = true;
-  sun.shadow.mapSize.setScalar(mobile ? 1024 : 2048);
+  sun.shadow.mapSize.setScalar(small ? 1024 : 2048);
   Object.assign(sun.shadow.camera, { left: -11, right: 11, top: 11, bottom: -11, near: 1, far: 50 });
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.02;
@@ -82,16 +103,21 @@ function start() {
   );
   world.add(frame);
 
-  const plateMaterial = new THREE.MeshStandardMaterial({ color: 0x1d2230, roughness: 0.85 });
-  const gridMaterial = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.08 });
-  let plate = null;
-  let grid = null;
+  const plate = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial({ color: 0x1d2230, roughness: 0.85 }));
+  plate.receiveShadow = true;
+  plate.castShadow = true;
+  world.add(plate);
+  const grid = new THREE.LineSegments(
+    new THREE.BufferGeometry(),
+    new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.08 }),
+  );
+  world.add(grid);
 
-  const materials = PALETTE.map(([color]) => new THREE.MeshStandardMaterial({ color, roughness: 0.52 }));
-  const totalWeight = PALETTE.reduce((sum, [, weight]) => sum + weight, 0);
+  const materials = opts.palette.map(([color]) => new THREE.MeshStandardMaterial({ color, roughness: 0.52 }));
+  const totalWeight = opts.palette.reduce((sum, [, weight]) => sum + weight, 0);
   const pickMaterial = () => {
     let r = Math.random() * totalWeight;
-    for (let i = 0; i < PALETTE.length; i++) if ((r -= PALETTE[i][1]) <= 0) return materials[i];
+    for (let i = 0; i < materials.length; i++) if ((r -= opts.palette[i][1]) <= 0) return materials[i];
     return materials[0];
   };
 
@@ -106,40 +132,33 @@ function start() {
     frame.scale.set(W, H, D);
     frame.position.set(0, H / 2, 0);
 
-    if (plate) plate.geometry.dispose();
-    else {
-      plate = new THREE.Mesh(undefined, plateMaterial);
-      plate.receiveShadow = true;
-      plate.castShadow = true;
-      world.add(plate);
-    }
+    plate.geometry.dispose();
     plate.geometry = new THREE.RoundedBoxGeometry(W + 0.5, 0.22, D + 0.5, 2, 0.06);
     plate.position.y = -0.11;
 
     const points = [];
     for (let x = 0; x <= W; x++) points.push(x - W / 2, 0.004, -D / 2, x - W / 2, 0.004, D / 2);
     for (let z = 0; z <= D; z++) points.push(-W / 2, 0.004, z - D / 2, W / 2, 0.004, z - D / 2);
-    if (grid) {
-      grid.geometry.dispose();
-      grid.geometry = new THREE.BufferGeometry();
-    } else {
-      grid = new THREE.LineSegments(new THREE.BufferGeometry(), gridMaterial);
-      world.add(grid);
-    }
+    grid.geometry.dispose();
+    grid.geometry = new THREE.BufferGeometry();
     grid.geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
   }
 
-  function newLoad() {
-    if (load) {
-      for (const box of load.boxes) {
-        world.remove(box.mesh, box.ghost);
-        box.ghost.material.dispose();
-      }
+  function clearLoad() {
+    if (!load) return;
+    for (const box of load.boxes) {
+      world.remove(box.mesh, box.ghost);
+      box.ghost.material.dispose();
     }
-    const [W, H, D] = CONTAINERS[Math.floor(Math.random() * CONTAINERS.length)];
+  }
+
+  function newLoad() {
+    clearLoad();
+    const [W, H, D] = opts.containers[Math.floor(Math.random() * opts.containers.length)];
     buildContainer(W, H, D);
 
-    const boxes = pack(W, H, D, 0.72 + Math.random() * 0.2).map((p, i) => {
+    const [minLoad, maxLoad] = opts.load;
+    const boxes = pack(W, H, D, minLoad + Math.random() * (maxLoad - minLoad)).map((p, i) => {
       const key = `${p.w}x${p.h}x${p.d}`;
       const mesh = new THREE.Mesh(
         cached(boxGeometries, key, () => new THREE.RoundedBoxGeometry(p.w - GAP, p.h - GAP, p.d - GAP, 2, 0.08)),
@@ -159,22 +178,19 @@ function start() {
       mesh.visible = false;
       ghost.visible = false;
       world.add(mesh, ghost);
-      return { ...p, cy, mesh, ghost, volume: p.w * p.h * p.d, start: i * TIMING.stagger, drop: H + 2.5 + p.h / 2 - cy };
+      return { ...p, cy, mesh, ghost, volume: p.w * p.h * p.d, start: i * T.stagger, drop: H + 2.5 + p.h / 2 - cy };
     });
 
-    const lastLanding = (boxes.length - 1) * TIMING.stagger + TIMING.ghost + TIMING.fall;
-    load = { W, H, D, volume: W * H * D, boxes, t: 0, phase: 'fill', clearT: 0, landed: -1, lastLanding };
-    ui.dims.textContent = `${W} × ${H} × ${D}`;
-    updateHud(0, 0);
+    const lastLanding = (boxes.length - 1) * T.stagger + T.ghost + T.fall;
+    load = { volume: W * H * D, boxes, t: 0, phase: 'fill', clearT: 0, landed: -1, lastLanding };
+    opts.onLoad?.({ width: W, height: H, depth: D, total: boxes.length, volume: load.volume });
+    report(0, 0);
   }
 
-  function updateHud(landed, volume) {
+  function report(landed, volume) {
     if (landed === load.landed) return;
     load.landed = landed;
-    const fill = Math.round((100 * volume) / load.volume);
-    ui.boxes.textContent = `${landed} / ${load.boxes.length}`;
-    ui.fill.textContent = `${fill}%`;
-    ui.bar.style.transform = `scaleX(${volume / load.volume})`;
+    opts.onProgress?.({ landed, total: load.boxes.length, volume, fill: volume / load.volume });
   }
 
   function animateFill() {
@@ -187,40 +203,40 @@ function start() {
         mesh.visible = ghost.visible = false;
         continue;
       }
-      const falling = local - TIMING.ghost;
-      const sinceLanding = falling - TIMING.fall;
+      const falling = local - T.ghost;
+      const sinceLanding = falling - T.fall;
 
-      const opacity = falling < 0 ? 0.85 * (local / TIMING.ghost)
+      const opacity = falling < 0 ? 0.85 * (local / T.ghost)
         : sinceLanding < 0 ? 0.85
-        : 0.85 * (1 - sinceLanding / TIMING.fade);
+        : 0.85 * (1 - sinceLanding / T.fade);
       ghost.visible = opacity > 0;
       ghost.material.opacity = Math.max(0, opacity);
 
       mesh.visible = falling >= 0;
       if (falling < 0) continue;
       if (sinceLanding < 0) {
-        const k = falling / TIMING.fall;
+        const k = falling / T.fall;
         mesh.position.y = box.cy + box.drop * (1 - k * k);
         mesh.scale.set(1, 1, 1);
         continue;
       }
       // a little squash as it lands, keeping the bottom on the floor
-      const squash = sinceLanding < TIMING.settle ? Math.sin((Math.PI * sinceLanding) / TIMING.settle) : 0;
+      const squash = sinceLanding < T.settle ? Math.sin((Math.PI * sinceLanding) / T.settle) : 0;
       const sy = 1 - 0.09 * squash;
       mesh.scale.set(1 + 0.035 * squash, sy, 1 + 0.035 * squash);
       mesh.position.y = box.cy - ((1 - sy) * box.h) / 2;
       landed++;
       volume += box.volume;
     }
-    updateHud(landed, volume);
+    report(landed, volume);
   }
 
   function animateClear() {
     const n = load.boxes.length;
     let done = true;
     load.boxes.forEach((box, i) => {
-      const local = load.clearT - (n - 1 - i) * TIMING.clearStagger; // top layer leaves first
-      const k = THREE.MathUtils.clamp(local / TIMING.clear, 0, 1);
+      const local = load.clearT - (n - 1 - i) * T.clearStagger; // top layer leaves first
+      const k = THREE.MathUtils.clamp(local / T.clear, 0, 1);
       if (k < 1) done = false;
       box.ghost.visible = false;
       box.mesh.visible = k < 1;
@@ -234,37 +250,36 @@ function start() {
     if (load.phase === 'fill') {
       load.t += dt;
       animateFill();
-      if (load.t > load.lastLanding + TIMING.settle + TIMING.hold) load.phase = 'clear';
+      if (load.t > load.lastLanding + T.settle + T.hold) load.phase = 'clear';
     } else {
       load.clearT += dt;
       animateClear();
     }
   }
 
-  // --- layout: scene to the right of the text on wide screens, above it on narrow ones
   function layout() {
-    const w = hero.clientWidth;
-    const h = hero.clientHeight;
+    const w = host.clientWidth;
+    const h = host.clientHeight;
+    if (!w || !h) return;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
-    const wide = w >= 900;
-    const vHalf = THREE.MathUtils.degToRad(camera.fov / 2);
-    const hHalf = Math.atan(Math.tan(vHalf) * camera.aspect);
-    const half = wide ? Math.min(vHalf * 0.64, Math.atan(Math.tan(hHalf) * 0.44)) : Math.min(vHalf * 0.5, hHalf * 0.9);
-    camera.position.copy(VIEW_DIR).multiplyScalar(SCENE_RADIUS / Math.sin(half));
+    const place = { ...DEFAULTS.layout(), ...opts.layout({ width: w, height: h }) };
+    const vTan = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const half = Math.min(Math.atan(vTan * place.height), Math.atan(vTan * camera.aspect * place.width));
+    camera.position.copy(VIEW_DIR).multiplyScalar(sceneRadius / Math.sin(half));
     camera.lookAt(0, 0, 0);
-    if (wide) camera.setViewOffset(w, h, -w * 0.23, h * 0.03, w, h);
-    else camera.setViewOffset(w, h, 0, h * 0.27, w, h);
+    camera.setViewOffset(w, h, -w * place.x, h * place.y, w, h);
     camera.updateProjectionMatrix();
   }
 
-  // --- pointer parallax
+  // --- pointer parallax and idle sway
   const pointer = { x: 0, y: 0 };
-  window.addEventListener('pointermove', (e) => {
+  function onPointerMove(e) {
     if (e.pointerType !== 'mouse') return;
     pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
     pointer.y = (e.clientY / window.innerHeight) * 2 - 1;
-  }, { passive: true });
+  }
+  if (opts.parallax) window.addEventListener('pointermove', onPointerMove, { passive: true });
 
   let elapsed = 0;
   function sway(dt) {
@@ -274,9 +289,12 @@ function start() {
     rig.rotation.x += (pointer.y * 0.07 - rig.rotation.x) * ease;
   }
 
-  // --- loop: only while the hero is on screen and the tab is visible
-  let still = reducedMotion.matches;
+  // --- loop: only while the container is on screen and the tab is visible
+  const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const isStill = () => (opts.reducedMotion ?? motionQuery.matches) === true;
+  let still = isStill();
   let onScreen = true;
+  let disposed = false;
   let last;
 
   function frameTick(time) {
@@ -288,45 +306,73 @@ function start() {
   }
 
   function renderStill() {
-    load.t = load.lastLanding + TIMING.settle + TIMING.fade; // fully loaded, no motion
+    load.t = load.lastLanding + T.settle + T.fade; // fully loaded, no motion
+    load.phase = 'fill';
     animateFill();
     rig.rotation.set(0, -0.15, 0);
     renderer.render(scene, camera);
   }
 
   function sync() {
+    if (disposed) return;
     last = undefined;
     renderer.setAnimationLoop(onScreen && !document.hidden && !still ? frameTick : null);
   }
 
-  ui.repack.addEventListener('click', () => {
-    if (still) {
-      newLoad();
-      renderStill();
-    } else if (load.phase === 'fill') {
-      load.phase = 'clear';
-      load.clearT = 0;
-    }
-  });
+  function onMotionChange() {
+    still = isStill();
+    if (still) renderStill();
+    sync();
+  }
 
-  new IntersectionObserver(([entry]) => {
+  const visibility = new IntersectionObserver(([entry]) => {
     onScreen = entry.isIntersecting;
     sync();
-  }).observe(hero);
-  document.addEventListener('visibilitychange', sync);
-  reducedMotion.addEventListener('change', () => {
-    still = reducedMotion.matches;
-    if (still) renderStill();
-    sync();
   });
-  new ResizeObserver(() => {
+  visibility.observe(host);
+  const resize = new ResizeObserver(() => {
     layout();
     if (still) renderStill();
-  }).observe(hero);
+  });
+  resize.observe(host);
+  document.addEventListener('visibilitychange', sync);
+  if (opts.reducedMotion === null) motionQuery.addEventListener('change', onMotionChange);
 
   layout();
   newLoad();
   if (still) renderStill();
   sync();
-  requestAnimationFrame(() => hero.classList.add('is-3d'));
+
+  return {
+    /** Empty the container and start a new load. */
+    repack() {
+      if (disposed) return;
+      if (still) {
+        newLoad();
+        renderStill();
+      } else if (load.phase === 'fill') {
+        load.phase = 'clear';
+        load.clearT = 0;
+      }
+    },
+    /** Stop the animation, remove all listeners and free GPU resources. */
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      renderer.setAnimationLoop(null);
+      visibility.disconnect();
+      resize.disconnect();
+      document.removeEventListener('visibilitychange', sync);
+      motionQuery.removeEventListener('change', onMotionChange);
+      window.removeEventListener('pointermove', onPointerMove);
+      clearLoad();
+      scene.traverse((object) => {
+        object.geometry?.dispose();
+        if (object.material) [object.material].flat().forEach((m) => m.dispose());
+      });
+      [...boxGeometries.values(), ...ghostGeometries.values()].forEach((g) => g.dispose());
+      materials.forEach((m) => m.dispose());
+      renderer.dispose();
+    },
+  };
 }

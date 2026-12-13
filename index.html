@@ -421,6 +421,32 @@
 </footer>
 
 <script src="js/site.js" defer></script>
-<script type="module" src="js/hero.js"></script>
+<script type="module" src="js/hats.js"></script>
+<script type="module">
+  import { createHero } from './js/hero.js';
+
+  const hero = document.getElementById('top');
+  const $ = (id) => document.getElementById(id);
+  try {
+    const packing = createHero($('hero-canvas'), {
+      container: hero,
+      // right of the name on wide screens, above it on narrow ones
+      layout: ({ width }) => width >= 900
+        ? { x: 0.23, y: 0.03, width: 0.44, height: 0.64 }
+        : { x: 0, y: 0.27, width: 0.9, height: 0.5 },
+      onLoad: ({ width, height, depth }) => { $('hud-dims').textContent = `${width} × ${height} × ${depth}`; },
+      onProgress: ({ landed, total, fill }) => {
+        $('hud-boxes').textContent = `${landed} / ${total}`;
+        $('hud-fill').textContent = `${Math.round(fill * 100)}%`;
+        $('hud-bar').style.transform = `scaleX(${fill})`;
+      },
+    });
+    $('hud-repack').addEventListener('click', () => packing.repack());
+    requestAnimationFrame(() => hero.classList.add('is-3d'));
+  } catch (err) {
+    hero.classList.add('no-webgl');
+    console.info('WebGL unavailable, hero stays static.', err);
+  }
+</script>
 </body>
 </html>
